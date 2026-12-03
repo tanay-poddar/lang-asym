@@ -7,7 +7,8 @@ import os
 
 # --- 1. CONFIGURATION ---
 week = 39 # Change to the week you are rendering
-ROOT = r'C:\Users\tanay\OneDrive\Desktop\Huang\Asymmetry Project\All Data'
+CURDIR = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(CURDIR)
 atlas_filename = os.path.join(ROOT, 'Skele_Atlas', f'{week}wk_DTI_SS_atlas_labels.nii')
 
 # Visualization Settings
@@ -23,6 +24,10 @@ groups = {
     'Blue (Dorsal)': {'ids': [25, 26], 'color': (0.000, 0.500, 0.500)},   
     'Red (Ventral)': {'ids': [27, 28, 45, 46, 57, 58], 'color': (0.650, 0.000, 0.200)}, 
     'Green (Comm.)': {'ids': [1, 2, 23, 24], 'color': (0.750, 0.450, 0.000)} 
+}
+
+groups = {
+    'EC': {'ids': [27, 28], 'color': (0.000, 0.500, 0.500)},
 }
 
 # --- 2. DATA LOADING & STANDARDIZATION ---
@@ -99,7 +104,7 @@ def on_scroll(event):
 fig.canvas.mpl_connect('scroll_event', on_scroll)
 
 print("\nDone! Orientation standardized.")
-output_path = os.path.join(ROOT, 'Figure 3', f'wk{week}_standardized_render.png')
+output_path = os.path.join(CURDIR, f'wk{week}_standardized_render.png')
 print(f"Saving to: {output_path}")
 
 from PIL import Image, ImageEnhance
