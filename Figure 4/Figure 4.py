@@ -7,7 +7,7 @@ import matplotlib.patches as mpatches
 import matplotlib.colors as mcolors
 import seaborn as sns
 from sklearn.metrics import r2_score, mean_absolute_error
-from scipy.stats import pearsonr
+from scipy.stats import pearsonr, norm
 
 # ──────────────────────────────────────────────────────────────
 # 0. DYNAMIC FONT SIZES & CONFIGURATION
@@ -58,8 +58,8 @@ os.chdir(os.path.dirname(os.path.abspath(__file__)))
 df_res = pd.read_csv("nested_results_detailed_asym.csv")
 df_bootstrap = pd.read_csv("bootstrapped_anatomical_weights.csv")
 
-df_bootstrap['Importance'] = (df_bootstrap['Mean_Absolute_Beta'].abs() / df_bootstrap['Mean_Absolute_Beta'].abs().sum()) * 100
-df_bootstrap['SNR'] = df_bootstrap['Mean_Absolute_Beta'].abs() / ((df_bootstrap['Abs_95%_CI_Upper'] - df_bootstrap['Abs_95%_CI_Lower']) / 2)
+df_bootstrap['Importance'] = (df_bootstrap['Abs_Beta'].abs() / df_bootstrap['Abs_Beta'].abs().sum()) * 100
+df_bootstrap['SNR'] = df_bootstrap['Abs_Beta'].abs() / (df_bootstrap['SD'])
 
 # Group by 'Tract' to find the Importance of tracts and covariates
 df_bootstrap['Tract'] = df_bootstrap['Feature'].apply(lambda x: x.split('_')[1] if '_' in x else 'Covariates')
@@ -68,6 +68,12 @@ df_bootstrap['Tract'] = df_bootstrap['Tract'].apply(lambda x: 'Covariates' if 'a
 df_bootstrap['Metric'] = df_bootstrap['Metric'].apply(lambda x: 'Covariates' if 'age' in x else x)
 
 # Print the importance of each tract and covariate for verification
+tract_importance = df_bootstrap.groupby('Tract')['Importance'].sum().sort_values(ascending=False)
+print("Importance of each tract and covariate:")
+print(tract_importance)
+
+# Print the importance of each metric and covariate for verification
+
 metric_importance = df_bootstrap.groupby('Metric')['Importance'].sum().sort_values(ascending=False)
 print("Importance of each metric and covariate:")
 print(metric_importance)
@@ -239,27 +245,43 @@ ax_leg.legend(handles=legend_items, loc='center', ncol=1, frameon=False, fontsiz
 df_plot3 = df_bootstrap.copy()
 df_plot3 = df_plot3.sort_values('SNR', ascending=False).reset_index(drop=True)
 
-vmin = df_plot3['SNR'].min()
-vmax = df_plot3['SNR'].max()
-norm = mcolors.TwoSlopeNorm(vmin=min(vmin, 0.8), vcenter=1.0, vmax=max(vmax, 1.2))
-cmap = plt.get_cmap('RdYlBu')
-snr_colors = cmap(norm(df_plot3['SNR']))
+colors_with_stops = [
+    (0.00, '#b0b0b0'), # Dull Gray for low SNR
+    (0.68, '#d0d0d0'), # Light Gray up to Z ~ 1.6
+    (0.90, '#e6e585'), # Soft Muted Yellow approaching Z = 1.645
+    (0.949, '#ffd700'), # Bright Yellow right before Z = 1.96
+    (0.95, '#ff7f0e'), # [JUMP TO DISTINCT COLOR] Vivid Orange/Gold at Z >= 1.96
+    (1.00, '#d62728')  # Deep Crimson/Red for extreme Z
+]
 
-ax3.vlines(x=df_plot3.index, ymin=1.0, ymax=df_plot3['SNR'], color=snr_colors, alpha=0.6, linewidth=5)
+cmap = mcolors.LinearSegmentedColormap.from_list('SignificanceCmap', colors_with_stops)
+#norm = mcolors.TwoSlopeNorm(vmin=0, vmax=vmax)
+#cmap = plt.get_cmap('RdYlBu')
+percentiles = norm.cdf(df_plot3['SNR'])
+cnorm = mcolors.Normalize(vmin=0, vmax=1)
+snr_colors = cmap(cnorm(percentiles))
+
+ax3.vlines(x=df_plot3.index, ymin=0, ymax=df_plot3['SNR'], color=snr_colors, alpha=0.6, linewidth=5)
 ax3.scatter(df_plot3.index, df_plot3['SNR'], color=snr_colors, s=(85)*TICK_LABEL_FONT_SIZE, zorder=3, edgecolors='white', linewidth=1.5)
 
 for i, val in enumerate(df_plot3['SNR']):
-    text_color = 'white' if abs(val - 1.0) > 0.15 else 'black'
+    rgba = snr_colors[i]
+    # Perceptual luminance calculation
+    luminance = 0.299 * rgba[0] + 0.587 * rgba[1] + 0.114 * rgba[2]
+    
+    # Gray background = black text, Dark blue background = white text
+    text_color = 'black' if luminance > 0.5 else 'white'
     ax3.text(i, val, f'{val:.2f}', ha='center', va='center', color=text_color, fontsize=LOLLIPOP_TEXT_SIZE, fontweight='bold', zorder=4)
 
-ax3.axhline(y=1.0, color='gray', linestyle='--', linewidth=1.5, alpha=0.7, zorder=1)
+ax3.axhline(y=1.96, color='gray', linestyle='--', linewidth=1.5, alpha=0.7, zorder=1)
 
 df_plot3['Feature'] = df_plot3['Feature'].apply(lambda x: x.replace('_', ' '))
 df_plot3['Feature'] = df_plot3['Feature'].apply(lambda x: x.replace('asym', 'ASYM'))
 ax3.set_xticks(df_plot3.index)
 ax3.set_xticklabels(df_plot3['Feature'], fontsize=TICK_LABEL_FONT_SIZE, rotation=45, ha='right')
 ax3.tick_params(axis='y', labelsize=TICK_LABEL_FONT_SIZE)
-ax3.set_ylabel('Signal-to-Noise Ratio (SNR)', fontsize=AXIS_LABEL_FONT_SIZE, labelpad=15)
+ax3.set_ylabel('Bootstrap Ratio', fontsize=AXIS_LABEL_FONT_SIZE, labelpad=15)
+ax3.set_ylim(0, 3.5)
 
 ax3.spines['top'].set_visible(False)
 ax3.spines['right'].set_visible(False)
@@ -269,7 +291,7 @@ ax3.tick_params(axis='x', length=0)
 ax3.grid(axis='y', linestyle=':', alpha=0.4)
 ax3.set_anchor('N')
 
-ax3.set_title('Feature Stability (Bootstrapped SNR)', fontsize=TITLE_FONT_SIZE, pad=15)
+ax3.set_title('Feature Stability (Bootstrap Ratio)', fontsize=TITLE_FONT_SIZE, pad=15)
 
 # ──────────────────────────────────────────────────────────────
 # 4. SAVE FINAL COMBINED PLOT

@@ -14,14 +14,15 @@ from sklearn.linear_model import LinearRegression, ElasticNet
 from sklearn.metrics import make_scorer, mean_absolute_error, r2_score
 from sklearn.compose import TransformedTargetRegressor, ColumnTransformer
 from sklearn.base import BaseEstimator, TransformerMixin
+from sklearn.svm import SVR
 
 # --- 1. SETTINGS & DATA PREP ---
 RANDOM_SEED = 42
 np.random.seed(RANDOM_SEED)
-rerun_nested_cv = False # Set to False to skip the LOOCV and go straight to permutation testing (if results already exist)
+rerun_nested_cv = True # Set to False to skip the LOOCV and go straight to permutation testing (if results already exist)
 
 class ConfoundRegressor(BaseEstimator, TransformerMixin):
-    '''A transformer that regresses out confounding variables from brain features.'''  
+    '''A transformer that regresses out confounding variables from brain features.'''       
     def __init__(self, confound_indices, target_indices):
         self.confound_indices = confound_indices
         self.target_indices = target_indices
@@ -144,7 +145,7 @@ for strategy in strategies:
             remainder='drop' # Drops any columns not explicitly in the two lists above
         )),
         ('regressor', TransformedTargetRegressor(
-            regressor=ElasticNet(random_state=RANDOM_SEED), 
+            regressor=SVR(kernel='linear'),
             transformer=pop_scaler
         ))
     ])
@@ -152,9 +153,9 @@ for strategy in strategies:
     # --- MODEL GRID SELECTION ---
     grid_params = [
         {
-            'regressor__regressor': [ElasticNet(random_state=RANDOM_SEED)],
-            'regressor__regressor__alpha': [0.001, 0.01, 0.1, 1, 10, 100, 1000],
-            'regressor__regressor__l1_ratio': [0.1, 0.3, 0.5, 0.7, 0.9]
+            'regressor__regressor': [SVR(kernel='linear')],
+            'regressor__regressor__C': [0.001, 0.01, 0.1, 1, 10, 100, 1000],
+            'regressor__regressor__epsilon': [0.001, 0.01, 0.05, 0.1, 0.5]
         }
     ]
 
@@ -172,16 +173,24 @@ for strategy in strategies:
         print("LOOCV already completed. Skipping to permutation testing.")
     else:
         completed_ids = []
+        # if os.path.exists(results_file):
+        #     os.remove(results_file) # Delete to start fresh. Modify logic if resuming is needed.
+
         if os.path.exists(results_file):
-            os.remove(results_file) # Delete to start fresh. Modify logic if resuming is needed.
-            
-        with open(results_file, 'w', newline='') as f:
-            writer = csv.writer(f)
-            writer.writerow([
-                'Subject_ID', 'Actual', 'Predicted', 
-                'Inner_CCC', 'Inner_R2', 'Inner_MAE', 'Inner_pearson',
-                'Best_Model', 'Best_Params'
-            ])
+            # Check for existing results and load completed subject IDs to avoid re-running them
+            with open(results_file, 'r', newline='') as f:
+                reader = csv.reader(f)
+                next(reader)  # Skip header
+                completed_ids = [row[0] for row in reader]
+        else:
+            with open(results_file, 'w', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow([
+                    'Subject_ID', 'Actual', 'Predicted', 
+                    'Inner_CCC', 'Inner_R2', 'Inner_MAE', 'Inner_pearson',
+                    'Best_Model', 'Best_Params'
+                ])
+                completed_ids = []
 
         for train_idx, test_idx in tqdm(loo_outer.split(X_full), total=len(y)):
             current_subj_id = str(subject_ids[test_idx[0]])
@@ -270,10 +279,8 @@ for strategy in strategies:
 
 # Calculate the mode of the best parameters across all subjects to identify the most commonly selected model configuration
 writer_results = pd.read_csv(results_file)
-param_counts = writer_results['Best_Params'].value_counts()
-mode_params = param_counts.idxmax()
-alpha_value = float(mode_params.split("'alpha': ")[1].split(",")[0])
-l1_ratio_value = float(mode_params.split("'l1_ratio': ")[1].split("}")[0])
+# param_counts = writer_results['Best_Params'].value_counts()
+# mode_params = param_counts.idxmax()
 
 observed_ccc = concordance_correlation_coefficient(writer_results['Actual'].values, writer_results['Predicted'].values)
 observed_r2 = r2_score(writer_results['Actual'].values, writer_results['Predicted'].values)
@@ -282,11 +289,49 @@ observed_pearson = pearson_r(writer_results['Actual'].values, writer_results['Pr
 
 print("Calculating model weights")
 
+# alpha_value = float(mode_params.split("'alpha': ")[1].split(",")[0])
+# l1_ratio_value = float(mode_params.split("'l1_ratio': ")[1].split("}")[0])
+# best_modal_params = {
+#     'regressor__regressor__alpha': alpha_value,
+#     'regressor__regressor__l1_ratio': l1_ratio_value
+# }
+# C_value = float(mode_params.split("'C': ")[1].split(",")[0])
+# epsilon_value = float(mode_params.split("'epsilon': ")[1].split("}")[0])
+# best_modal_params = {
+#     'regressor__regressor__C': C_value,
+#     'regressor__regressor__epsilon': epsilon_value
+# }
+
+# Do a inner loop to find the best parameters for the full dataset using the same grid search as before
+full_inner_best_ccc = -float('inf')
+best_modal_params = None
+
+#Most Commonly Selected Parameters: {'regressor__regressor': SVR(C=1000, epsilon=0.5, kernel='linear'), 'regressor__regressor__C': 10, 'regressor__regressor__epsilon': 0.001}
 best_modal_params = {
-    'regressor__regressor__alpha': alpha_value,
-    'regressor__regressor__l1_ratio': l1_ratio_value
+    'regressor__regressor__C': 10,
+    'regressor__regressor__epsilon': 0.001
 }
-print(f"Most Commonly Selected Parameters: {best_modal_params}")
+
+# for params in tqdm(ParameterGrid(grid_params)):
+#     print(f"Testing Parameters: {params}")
+#     current_pipe = clone(pipe_template)
+#     current_pipe.set_params(**params)
+    
+#     oof_preds = cross_val_predict(
+#         estimator=current_pipe, 
+#         X=X_full, 
+#         y=y, 
+#         cv=LeaveOneOut(), 
+#         n_jobs=-1
+#     )
+    
+#     current_ccc = concordance_correlation_coefficient(y, oof_preds)
+
+#     if current_ccc > full_inner_best_ccc:  
+#         full_inner_best_ccc = current_ccc
+#         best_modal_params = params
+
+# print(f"Most Commonly Selected Parameters: {best_modal_params}")
 
 # Set up a permutation test to assess the significance of each of the metrics (pearson, r2, mae, ccc) for the best model configuration. This will involve shuffling the target variable and re-running the entire pipeline to create a null distribution of metric values, which can then be compared to the actual metric values to determine significance.
 n_permutations = 10000
@@ -394,7 +439,41 @@ print("LOOCV Results for Best Model Configuration:"
       )
 
 # --- 2. BOOTSTRAP CONFIGURATION ---
-do_boot = True # Set to True to run the bootstrap for anatomical weights. This can be time-consuming, so only run if you need the weight significance table for the paper.
+do_boot = False # Set to True to run the bootstrap for anatomical weights. This can be time-consuming, so only run if you need the weight significance table for the paper.
+
+def extract_weights_from_pipeline(pipeline):
+    regressor_step = pipeline.named_steps['regressor'].regressor_
+    w_all = regressor_step.coef_
+    
+    prep = pipeline.named_steps['preprocessor']
+    pca_transformer = prep.named_transformers_['brain_processing'].named_steps['pca']
+    n_pcs = pca_transformer.n_components_
+    V_boot = pca_transformer.components_
+    
+    w_pcs = w_all[:n_pcs]
+    w_tracts = np.dot(w_pcs, V_boot)
+    
+    w_age = w_all[n_pcs]
+    w_gender = w_all[n_pcs + 1]
+    
+    return np.concatenate([w_tracts, [w_age, w_gender]])
+
+def extract_weights_from_pipeline(pipeline):
+    regressor_step = pipeline.named_steps['regressor'].regressor_
+    w_all = np.array(regressor_step.coef_).flatten()
+    
+    prep = pipeline.named_steps['preprocessor']
+    pca_transformer = prep.named_transformers_['brain_processing'].named_steps['pca']
+    n_pcs = pca_transformer.n_components_
+    V_boot = pca_transformer.components_
+    
+    w_pcs = w_all[:n_pcs]
+    w_tracts = np.dot(w_pcs, V_boot)
+    
+    w_age = w_all[n_pcs]
+    w_gender = w_all[n_pcs + 1]
+    
+    return np.concatenate([w_tracts, [w_age, w_gender]])
 
 if do_boot:
     np.random.seed(RANDOM_SEED)
@@ -403,6 +482,10 @@ if do_boot:
     all_feature_names = brain_cols + ['DOB_age', 'Gender'] 
 
     print(f"Starting Bootstrap Significance Testing ({n_bootstrap} iterations)...")
+    modal_pipe = clone(pipe_template)
+    modal_pipe.set_params(**best_modal_params)
+    modal_pipe.fit(X_full, y)
+    w_observed = extract_weights_from_pipeline(modal_pipe)
 
     for i in tqdm(range(n_bootstrap)):
         # Resample data with replacement
@@ -413,28 +496,8 @@ if do_boot:
         boot_model.set_params(**best_modal_params)
         boot_model.fit(X_res, y_res)
         
-        # A. Extract Regressor Coefficients from TransformedTargetRegressor
-        # Order: [PCA_Components, Scaled_Age, Gender]
-        regressor_step = boot_model.named_steps['regressor'].regressor_
-        w_all = regressor_step.coef_
-        
-        # B. Extract PCA components for back-projection
-        prep = boot_model.named_steps['preprocessor']
-        pca_transformer = prep.named_transformers_['brain_processing'].named_steps['pca']
-        n_pcs = pca_transformer.n_components_
-        V_boot = pca_transformer.components_ # Shape: (n_components, n_tracts)
-        w_pcs = w_all[:n_pcs]
-        
-        # C. Back-Project: Dot product of PC weights and PCA Loadings
-        w_tracts = np.dot(w_pcs, V_boot)
-        
-        # D. Extract Covariate weights (Age and Gender)
-        # These indices depend on the order in your ColumnTransformer
-        w_age = w_all[n_pcs]
-        w_gender = w_all[n_pcs + 1]
-        
-        # E. Combine and store: [Tract_1...Tract_24, Age, Gender]
-        iteration_weights = np.concatenate([w_tracts, [w_age, w_gender]])
+        # Extract weights
+        iteration_weights = extract_weights_from_pipeline(boot_model)
         bootstrapped_weights.append(iteration_weights)
 
     # --- 3. CALCULATE STATISTICS ---
@@ -445,6 +508,8 @@ if do_boot:
         w_dist = bootstrapped_weights[:, idx]
         w_magnitude_dist = np.abs(w_dist)
 
+        beta = w_observed[idx]
+        abs_beta = np.abs(beta)
         mean_beta = np.mean(w_dist)
         mean_absolute_beta = np.mean(w_magnitude_dist)
 
@@ -460,22 +525,23 @@ if do_boot:
         
         summary_stats.append({
             'Feature': name,
+            'Beta': beta,
+            'Abs_Beta': abs_beta,
             'Mean_Beta': mean_beta,
             'Mean_Absolute_Beta': mean_absolute_beta,
             '95%_CI_Lower': lower_ci,
             '95%_CI_Upper': upper_ci,
+            'SD': np.std(w_dist),
             'Significant': is_sig,
             'Abs_95%_CI_Lower': abs_lower_ci,
             'Abs_95%_CI_Upper': abs_upper_ci,
+            'Abs_SD': np.std(w_magnitude_dist),
             'Abs_Significant': is_sig_abs
         })
 
     # --- 4. FINAL RESULTS TABLE ---
     weight_results_df = pd.DataFrame(summary_stats)
-
-    # Sort by absolute impact for the paper
-    weight_results_df['Abs_Beta'] = weight_results_df['Mean_Beta'].abs()
-    weight_results_df = weight_results_df.sort_values(by='Abs_Beta', ascending=False).drop(columns=['Abs_Beta'])
+    weight_results_df = weight_results_df.sort_values(by='Abs_Beta', ascending=False)
 
     # Save to CSV for your manuscript figures
     weight_results_df.to_csv("bootstrapped_anatomical_weights.csv", index=False)
